@@ -1,6 +1,7 @@
 from dotenv import load_dotenv
 from pathlib import Path
 
+import time
 import logging
 import os
 import psycopg
@@ -91,7 +92,6 @@ def read_gold_quarter(d: dict) -> list[tuple]:
     logger.info("Gold %s %s Q%s: %d baris", d["type"], d["year"], d["quarter"], len(rows))
     return rows
 
-# ===== 4. load ke mart (inti!) =====
 def load_quarter(conn, d: dict, rows: list[tuple]) -> int:
     sstring = []
     for i in range(len(COLUMNS)):
@@ -113,7 +113,6 @@ def load_quarter(conn, d: dict, rows: list[tuple]) -> int:
     logger.info("Load %s %s Q%s: %d baris", d["type"], d["year"], d["quarter"], len(rows))
     return len(rows)
 
-# ===== 5. cek hasil load =====
 def verify_load(conn, d: dict, rows: list[tuple]) -> None:
     with conn.cursor() as cur:
         cur.execute(f"""
@@ -121,14 +120,12 @@ def verify_load(conn, d: dict, rows: list[tuple]) -> None:
             FROM {MART_TABLE}
             WHERE type=%s AND year=%s AND quarter=%s;
         """, (d['type'], d['year'], d['quarter']))
-        pg_rows, pg_tests = cur.fetchone()          # tuple 2 nilai → bongkar jadi 2 variabel
+        pg_rows, pg_tests = cur.fetchone()
 
-    # ===== 2. Angka ACUAN dari rows (Gold) =====
     idx_tests = COLUMNS.index('tests')              # posisi kolom tests di tuple
     exp_rows = len(rows)                          # jumlah baris Gold
     exp_tests = sum(r[idx_tests] for r in rows)       # total tests Gold
 
-    # ===== 3. Bandingkan =====
     if pg_rows != exp_rows:
         raise ValueError(
             f"Verify GAGAL {d['type']} {d['year']} Q{d['quarter']}: "
@@ -143,12 +140,31 @@ def verify_load(conn, d: dict, rows: list[tuple]) -> None:
         "Verify OK %s %s Q%s: %d baris, tests %d",
         d["type"], d["year"], d["quarter"], pg_rows, pg_tests,
     )
-    """Bandingkan Postgres vs Gold untuk kuartal ini:
-       - COUNT(*) di mart == len(rows)
-       - SUM(tests) di mart == jumlah tests di rows
-    Kalau beda → raise. Kalau sama → logger.info."""
+
+def start_run(conn, d: dict) -> int:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO ingestion_log (type, year, quarter, status)
+            VALUES (%s, %s, %s, %s)
+            RETURNING run_id
+            """,
+            (d["type"], d["year"], d["quarter"], "running"),
+        )
+        run_id = cur.fetchone()[0]
+    return run_id
 
 
+def finish_run(conn, run_id: int, status: str, rows_loaded=None, message=None) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE ingestion_log
+            SET status = %s, rows_loaded = %s, finished_at = CURRENT_TIMESTAMP, message = %s
+            WHERE run_id = %s
+            """,
+            (status, rows_loaded, message, run_id),
+        )
 
 def main(argv=None):
     args = parse_args(argv)
@@ -162,18 +178,19 @@ def main(argv=None):
         port=cfg["port"],
         dbname=cfg["dbname"],
         user=cfg["user"],
-        password=cfg["password"]
+        password=cfg["password"],
+        autocommit=True
     ) as conn:
         for d in quarter_dict:
-            rows = read_gold_quarter(d)
-            load_quarter(conn, d, rows)
-            verify_load(conn, d, rows)
-        with conn.cursor() as cur:
-            cur.execute("""SELECT type, year, quarter, COUNT(*), SUM(tests), MAX(loaded_at)
-            FROM mart_network_quality_province
-            GROUP BY 1, 2, 3;""")
-            print("Koneksi berhasil:", cur.fetchone())
-
+            run_id = start_run(conn, d)
+            try:
+                time.sleep(15)
+                n = load_quarter(conn, d, rows)
+                verify_load(conn, d, rows)
+                finish_run(conn, run_id, status="success", rows_loaded=n)
+            except Exception as e:
+                finish_run(conn, run_id, status="failed", message=str(e))
+                raise
 
 if __name__ == "__main__":
     main()
