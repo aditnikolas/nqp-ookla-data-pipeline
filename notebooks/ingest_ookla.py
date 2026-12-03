@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Ingest Ookla Open Data ke bronze")
-    parser.add_argument("--n-quarter", type=int, default=4)
+    parser.add_argument("--n-quarter", type=int, default=2)
     parser.add_argument("--type", choices=["mobile", "fixed"], default="mobile")
     parser.add_argument("--dry-run", action="store_true")
     return parser.parse_args(argv)

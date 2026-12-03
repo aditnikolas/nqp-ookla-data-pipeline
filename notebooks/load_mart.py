@@ -30,7 +30,7 @@ COLUMNS = ['prov_id', 'type', 'year', 'quarter', 'provinsi',
     
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Create Gold Data")
-    parser.add_argument("--n-quarter", type=int, default=1)
+    parser.add_argument("--n-quarter", type=int, default=2)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--run-type", choices=["mobile", "fixed"], default="mobile")
     return parser.parse_args(argv)
