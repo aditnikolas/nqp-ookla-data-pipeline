@@ -17,7 +17,7 @@ out_path = Path("data/silver/ookla_idn/year=2026/quarter=3/data.parquet")
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Create Silver Data")
-    parser.add_argument("--n-quarter", type=int, default=4)
+    parser.add_argument("--n-quarter", type=int, default=2)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--type", choices=["mobile", "fixed"], default="mobile")
     return parser.parse_args(argv)
@@ -73,6 +73,7 @@ def main(argv=None):
     logger.info("Default settings: %s", vars(args))
     
     con = dcb.connect()
+    con.sql("INSTALL spatial;")
     con.sql("LOAD spatial;")
 
     # 1x read map + makevalid geometry and store in memory

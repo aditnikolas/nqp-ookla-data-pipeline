@@ -1,0 +1,7 @@
+# boto3==1.43.118
+duckdb==2.0.0
+# psycopg==3.3.9
+# psycopg-binary==3.3.9
+pyarrow==26.0.0
+pyspark==4.3.0
+python-dotenv==1.2.4
