@@ -40,8 +40,8 @@ def get_db_config() -> dict:
         "user" : os.getenv("POSTGRES_USER"), 
         "password" : os.getenv("POSTGRES_PASSWORD"),
         "dbname" : os.getenv("POSTGRES_DB"),
-        "host" : "localhost",
-        "port" : "5432"
+        "host" : os.getenv("POSTGRES_HOST", "localhost"),
+        "port" : os.getenv("POSTGRES_PORT", "5432")
     }
     for key, value in configuration.items():
         if value is None:
@@ -185,6 +185,7 @@ def main(argv=None):
             run_id = start_run(conn, d)
             try:
                 time.sleep(15)
+                rows = read_gold_quarter(d)
                 n = load_quarter(conn, d, rows)
                 verify_load(conn, d, rows)
                 finish_run(conn, run_id, status="success", rows_loaded=n)

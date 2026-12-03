@@ -73,6 +73,7 @@ def main(argv=None):
     logger.info("Default settings: %s", vars(args))
     
     con = dcb.connect()
+    con.sql("INSTALL spatial;")
     con.sql("LOAD spatial;")
 
     # 1x read map + makevalid geometry and store in memory
