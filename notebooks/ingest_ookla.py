@@ -16,12 +16,20 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-def parse_args(argv=None):
+def parser_args(argv=None):
     parser = argparse.ArgumentParser(description="Ingest Ookla Open Data ke bronze")
     parser.add_argument("--n-quarter", type=int, default=2)
+    parser.add_argument("--quarter", type=int, choices=[1, 2, 3, 4], default=None)
+    parser.add_argument("--year", type=int, default=None)
     parser.add_argument("--type", choices=["mobile", "fixed"], default="mobile")
     parser.add_argument("--dry-run", action="store_true")
-    return parser.parse_args(argv)
+
+    args = parser.parse_args(argv)
+
+    if ((args.year is None) and (args.quarter is not None)) or ((args.year is not None) and (args.quarter is None)):
+        parser.error("--year and --quarter must be provided together")
+
+    return args
 
 class DownloadProgress:
     def __init__(self, total_bytes, name):
@@ -121,7 +129,7 @@ def is_already_downloaded(file, final_path):
     return False
     
 def main(argv=None):
-    args = parse_args(argv)
+    args = parser_args(argv)
     logger.info("Settings: %s", vars(args))
 
     s3 = make_s3_client("us-west-2", read_timeout=15, max_pool_connections=20,
@@ -129,19 +137,28 @@ def main(argv=None):
                                 "max_attempts": 10, 
                                 "mode": "standard"
                         })
+
     quarter_list = list_parquet_files(s3, BUCKET, args.type)
-    dict_quarter = pick_latest_quarters(quarter_list, args.n_quarter)
+    selected_quarter = []
+    if args.year is not None and args.quarter is not None:
+        for d in quarter_list:
+            if d['year'] == args.year and d['quarter'] == args.quarter:
+                selected_quarter.append(d)
+    else:
+        selected_quarter = pick_latest_quarters(quarter_list, args.n_quarter)
+
+    if not selected_quarter:
+        raise ValueError(f"No {args.year} Q {args.quarter} in S3 ookla...")
+    
     base_dir = Path("data") / "bronze" / "ookla"
 
-    for file in dict_quarter:
+    for file in selected_quarter:
         final_path = build_local_path(file, base_dir)
 
-        # ===== dry-run di sini =====
         if args.dry_run:
             action = "SKIP" if is_already_downloaded(file, final_path) else "DOWNLOAD"
             logger.info("[dry-run] %s -> %s", action, final_path)
-            continue          # loncat ke file berikutnya, download_one gak kepanggil
-        # ===========================
+            continue
 
         status = download_one(s3, file, final_path, BUCKET)
         logger.info("%s: %s", status.upper(), final_path.name)
