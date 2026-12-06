@@ -28,12 +28,20 @@ COLUMNS = ['prov_id', 'type', 'year', 'quarter', 'provinsi',
            'dl_mbps', 'ul_mbps', 'latency_ms']
 
     
-def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description="Create Gold Data")
+def parser_args(argv=None):
+    parser = argparse.ArgumentParser(description="Create Silver Data")
     parser.add_argument("--n-quarter", type=int, default=2)
+    parser.add_argument("--quarter", type=int, choices=[1, 2, 3, 4], default=None)
+    parser.add_argument("--year", type=int, default=None)
+    parser.add_argument("--type", choices=["mobile", "fixed"], default="mobile")
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--run-type", choices=["mobile", "fixed"], default="mobile")
-    return parser.parse_args(argv)
+
+    args = parser.parse_args(argv)
+
+    if ((args.year is None) and (args.quarter is not None)) or ((args.year is not None) and (args.quarter is None)):
+        parser.error("--year and --quarter must be provided together")
+
+    return args
 
 def get_db_config() -> dict:
     configuration = {
@@ -48,7 +56,7 @@ def get_db_config() -> dict:
             raise ValueError("There is None Value in : ", key)
     return configuration
 
-def list_gold_quarters(n: int, type: str) -> list[dict]:
+def list_gold_quarters(n: int, data_type: str, year, quarter) -> list[dict]:
     folder = {f.parent for f in GOLD_ROOT.rglob("*.parquet")}
     quarter_list = []
     for f in folder:
@@ -61,15 +69,25 @@ def list_gold_quarters(n: int, type: str) -> list[dict]:
                     value = int(value)
                 term[key] = value
 
-        if term.get("type") == type:
+        if term.get("type") == data_type:
             quarter_list.append(term)
-
-    all_quarter = {(d['year'], d['quarter']) for d in quarter_list}
-    latest_quarter = sorted(all_quarter)[-n:]
     selected = []
-    for d in quarter_list:
-        if (d["year"], d["quarter"]) in latest_quarter:
-            selected.append(d)
+    if year is not None and quarter is not None:
+        for d in quarter_list:
+            if d['year'] == year and d['quarter'] == quarter:
+                selected.append(d)
+    else:
+        all_quarter = {(d['year'], d['quarter']) for d in quarter_list}
+        latest_quarter = sorted(all_quarter)[-n:]
+        for d in quarter_list:
+            if (d["year"], d["quarter"]) in latest_quarter:
+                selected.append(d)
+
+    if not selected:
+        if year is not None:
+            raise ValueError(f"No data {year} Q{quarter} in gold layer, running gold layer first")
+        raise ValueError(f"No data ({data_type}) in gold layer, running gold layer first")
+    
     selected.sort(key=lambda d: (d["year"], d["quarter"]))
     return selected
 
@@ -167,11 +185,16 @@ def finish_run(conn, run_id: int, status: str, rows_loaded=None, message=None) -
         )
 
 def main(argv=None):
-    args = parse_args(argv)
+    args = parser_args(argv)
     cfg = get_db_config()
 
-    quarter_dict = list_gold_quarters(args.n_quarter, args.run_type)
+    quarter_dict = list_gold_quarters(args.n_quarter, args.type, args.year, args.quarter)
         # print(len(rows), rows[0])
+
+    if args.dry_run:
+        for d in quarter_dict:
+            logger.info("[dry-run] %s %s Q %s", d['type'], d['year'], d['quarter'])
+        return
 
     with psycopg.connect(
         host=cfg["host"],
@@ -184,7 +207,6 @@ def main(argv=None):
         for d in quarter_dict:
             run_id = start_run(conn, d)
             try:
-                time.sleep(15)
                 rows = read_gold_quarter(d)
                 n = load_quarter(conn, d, rows)
                 verify_load(conn, d, rows)

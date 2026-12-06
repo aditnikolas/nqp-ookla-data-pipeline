@@ -10,28 +10,52 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(message)s",
 )
+
 logger = logging.getLogger(__name__)
 
 def spark_initiation():
     spark = (SparkSession.builder
          .appName("nqp-gold")
-         .master("local[*]")       # jalan di VM sendiri, pakai semua core CPU
+         .master("local[*]")
          .getOrCreate())
     return spark
-def parse_args(argv=None):
+
+def parser_args(argv=None):
     parser = argparse.ArgumentParser(description="Create Gold Data")
     parser.add_argument("--n-quarter", type=int, default=2)
+    parser.add_argument("--quarter", type=int, choices=[1, 2, 3, 4], default=None)
+    parser.add_argument("--year", type=int, default=None)
+    parser.add_argument("--type", choices=["mobile", "fixed"], default="mobile")
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--run-type", choices=["mobile", "fixed"], default="mobile")
-    return parser.parse_args(argv)
 
-def lookup_folder(n, type='mobile'):
+    args = parser.parse_args(argv)
+
+    if ((args.year is None) and (args.quarter is not None)) or ((args.year is not None) and (args.quarter is None)):
+        parser.error("--year and --quarter must be provided together")
+
+    return args
+
+def lookup_folder(n, data_type, year, quarter):
     folder = {f.parent for f in BASE_DIR.rglob("*.parquet")}
     folder_list = []
     for f in folder:
-        folder_list.append(get_folder_key(f))
+        term_dict = get_folder_key(f)
+        if term_dict['type'] == data_type:
+            folder_list.append(term_dict) #folder_list dict of type year quarter that filter by data_type
 
-    selected_list = year_quarter_sort(folder_list, n)
+    selected_list = []
+    if year is not None and quarter is not None:
+        for d in folder_list:
+            if d['year'] == year and d['quarter'] == quarter:
+                selected_list.append(d)
+    else:
+        selected_list = year_quarter_sort(folder_list, n)
+
+    if not selected_list:
+        if year is not None:
+            raise ValueError(f"No data {year} Q{quarter} in silver layer, running silver layer first")
+        raise ValueError(f"No data ({data_type}) in silver layer, running silver layer first")
+
     return selected_list
 
 def get_folder_key(folder):
@@ -108,15 +132,20 @@ def export_to_gold(clean_data, gold_dir):
     return True
 
 def main(argv=None):
-    spark = spark_initiation()
-    args = parse_args(argv)
-    partition_list = lookup_folder(args.n_quarter, args.run_type)
+    args = parser_args(argv)
 
+    partition_list = lookup_folder(args.n_quarter, args.type, args.year, args.quarter)
+
+    if args.dry_run:
+        for d in partition_list:
+            logger.info("[dry-run] %s %s Q %s", d['type'], d['year'], d['quarter'])
+        return
+
+    spark = spark_initiation()
     df = spark.read.parquet(str(BASE_DIR))
-    # df.printSchema()
+
     for d in partition_list:
-        # df_filtered = df.where(f"year={d['year']}, quarter={d['quarter']}")
-        df_filtered = df.where((F.col("type")==f"{d['type']}") & (F.col("year")==f"{d['year']}") & (F.col("quarter")==f"{d['quarter']}"))
+        df_filtered = df.where((F.col("type")==d['type']) & (F.col("year")==d['year']) & (F.col("quarter")==d['quarter']))
         clean_data = df_filtered.groupBy("provinsi", "year", "quarter", "prov_id", "type").agg(
             F.count("*").alias("n_tiles"),
             F.sum(F.col("tests")).alias("tests"),
@@ -128,13 +157,10 @@ def main(argv=None):
 
         if validate_gold(clean_data, df_filtered, d):
             gold_dir = Path(f"data/gold/network-performance-province/type={d['type']}/year={d['year']}/quarter={d['quarter']}")
-            gold_dir.mkdir(parents=True, exist_ok=True)
-
             if export_to_gold(clean_data, gold_dir):
                 logger.info("Done create gold layer in : %s", gold_dir)
                 gold_show = spark.read.parquet(str(gold_dir))
                 logger.info("Jumlah Provinsi ada : %s", gold_show.count())
-                gold_show.show()
     spark.stop()
 
 if __name__ == "__main__":
