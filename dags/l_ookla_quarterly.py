@@ -2,6 +2,8 @@ from datetime import datetime, timedelta
 from airflow.sdk import DAG
 from airflow.providers.standard.operators.bash import BashOperator
 
+import argparse
+
 BASE = "cd /opt/airflow && python notebooks"
 
 with DAG(
@@ -12,7 +14,6 @@ with DAG(
     max_active_runs=1,
     tags=["nqp"]
 ) as dag:
-
     ingest_bronze = BashOperator(
         task_id="ingest_bronze",
         bash_command=f"{BASE}/ingest_ookla.py --n-quarter 1",

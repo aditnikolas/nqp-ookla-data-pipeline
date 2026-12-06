@@ -9,21 +9,25 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-
 GEO = "reference/provinsi_indonesia.json"
-SRC = "data/bronze/ookla/type=mobile/year=2026/quarter=3/*.parquet"
-out_path = Path("data/silver/ookla_idn/year=2026/quarter=3/data.parquet")
-# out_path.parent.mkdir(parents=True, exist_ok=True)
 
-def parse_args(argv=None):
+def parser_args(argv=None):
     parser = argparse.ArgumentParser(description="Create Silver Data")
     parser.add_argument("--n-quarter", type=int, default=2)
-    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--quarter", type=int, choices=[1, 2, 3, 4], default=None)
+    parser.add_argument("--year", type=int, default=None)
     parser.add_argument("--type", choices=["mobile", "fixed"], default="mobile")
-    return parser.parse_args(argv)
+    parser.add_argument("--dry-run", action="store_true")
+
+    args = parser.parse_args(argv)
+
+    if ((args.year is None) and (args.quarter is not None)) or ((args.year is not None) and (args.quarter is None)):
+        parser.error("--year and --quarter must be provided together")
+
+    return args
     
 
-def build_silver(con, src, geo, out_path):
+def build_silver(con, src, out_path):
     con.sql(f"""
         COPY (
             WITH tiles AS (
@@ -42,9 +46,11 @@ def build_silver(con, src, geo, out_path):
     """)
     logger.info("Finish Silver Data: %s", out_path)
 
-def bronze_folder_list(base):
+def bronze_folder_list(base, data_type):
     folder = {f.parent for f in base.rglob("*.parquet")}
-    return [get_folder_key(f) for f in sorted(folder)]
+    d_folder = [get_folder_key(f) for f in sorted(folder)]
+    filter_folder = [d for d in d_folder if d['type'] == data_type]
+    return filter_folder
 
 def get_folder_key(folder):
     term = {}
@@ -69,7 +75,7 @@ def quarter_sort(quarter_list, n:int):
 
 def main(argv=None):
     BASEDIR = Path("data/bronze/ookla")
-    args = parse_args(argv)    
+    args = parser_args(argv)    
     logger.info("Default settings: %s", vars(args))
     
     con = dcb.connect()
@@ -83,14 +89,35 @@ def main(argv=None):
         FROM ST_Read('{GEO}')
     """)
 
-    for d in quarter_sort(bronze_folder_list(BASEDIR), args.n_quarter):
+    bronze_folder = bronze_folder_list(BASEDIR, args.type)
+    selected_bronze = []
+
+    if args.year is not None and args.quarter is not None:
+        for d in bronze_folder:
+            if d['year'] == args.year and d['quarter'] == args.quarter:
+                selected_bronze.append(d)
+    else:
+        selected_bronze = quarter_sort(bronze_folder, args.n_quarter)
+
+    if not selected_bronze:
+        raise ValueError(f"No data for {args.year} Q {args.quarter} type {args.type} in bronze folder")
+
+    for d in selected_bronze:
         silver_path = Path(f"data/silver/ookla_idn/type={d['type']}/year={d['year']}/quarter={d['quarter']}")
-        silver_path.mkdir(parents=True, exist_ok=True)
         out_path = f"{silver_path}/data.parquet"
         src_path = f"data/bronze/ookla/type={d['type']}/year={d['year']}/quarter={d['quarter']}/*.parquet"
-        build_silver(con, src_path, GEO, out_path)
+
+        if args.dry_run:
+            logger.info("[dry-run] %s %s Q%s: %s -> %s", d['type'], d['year'], d['quarter'], src_path, out_path)
+            continue
+
+        silver_path.mkdir(parents=True, exist_ok=True)
+        build_silver(con, src_path, out_path)
         
-        print(con.sql(f"SELECT COUNT(*), SUM(tests) AS total_test FROM read_parquet('{out_path}') LIMIT 5"))
+        n_rows, total_tests = con.sql(
+            f"SELECT COUNT(*), SUM(tests) FROM read_parquet('{out_path}')"
+        ).fetchall()[0]
+        logger.info("Silver %s %s Q%s: %d baris, tests %d", d['type'], d['year'], d['quarter'], n_rows, total_tests)
 
 if __name__ == "__main__":
     main()
