@@ -41,7 +41,7 @@ with DAG(
         files = list_parquet_files(s3, BUCKET, "mobile")
         latest = max((f["year"], f["quarter"]) for f in files)
 
-        return {"year": latest[0], "quarter": latest[1]}
+        return {"year": latest[0], "quarter": latest[1]}    
     
     # ingest_bronze = BashOperator(
     #     task_id="ingest_bronze",
